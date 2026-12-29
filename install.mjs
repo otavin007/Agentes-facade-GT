@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 
 const fail = (message) => { console.error(message); process.exit(1); };
@@ -44,6 +45,7 @@ for (const line of fill(fs.readFileSync(path.join(kit, 'facade-entries.jsonc'), 
 
 const before = facade;
 if (missing.length) facade = facade.replace(/"clis"\s*:\s*\{/, (open) => `${open}\n${missing.join('\n')}`);
+facade = facade.replace(/^(\s*"Escritor Técnico":.*--disallowedTools=mcp__aws-mcp,mcp__obsidian)"/m, '$1,mcp__replica"');
 if (/^\s*"yolo"\s*:/m.test(facade)) facade = facade.replace(/^(\s*"yolo"\s*:\s*)true/m, '$1false');
 else facade = facade.replace(/"clis"\s*:/, '"yolo": false,\n\t"clis":');
 if (facade !== before) {
@@ -52,4 +54,35 @@ if (facade !== before) {
 }
 
 execFileSync(process.execPath, [path.join(home, '.claude/facade-team/guard.test.mjs')], { stdio: 'inherit' });
+await setupReplica();
 console.log('Instalado com yolo: false. Agentes já abertos precisam ser reiniciados.');
+
+async function setupReplica() {
+  const windows = process.platform === 'win32';
+  const run = (command, args) => spawnSync(command, args, { stdio: 'inherit', shell: windows }).status === 0;
+
+  if (spawnSync('uvx', ['--version'], { shell: windows }).status !== 0) {
+    console.log('Instalando o uv, necessário para o MCP da réplica...');
+    const installed = windows
+      ? run('winget', ['install', '--id', 'astral-sh.uv', '-e', '--accept-source-agreements', '--accept-package-agreements'])
+      : run('sh', ['-c', 'curl -LsSf https://astral.sh/uv/install.sh | sh']);
+    if (!installed) console.error('Não consegui instalar o uv. Instale por https://docs.astral.sh/uv/ para usar a réplica.');
+  }
+
+  const claudeConfig = path.join(home, '.claude.json');
+  const servers = fs.existsSync(claudeConfig) ? JSON.parse(fs.readFileSync(claudeConfig, 'utf8')).mcpServers : {};
+  if (servers?.replica) console.log('MCP replica já registrado, mantido como está.');
+  else if (!run('claude', ['mcp', 'add', '--scope', 'user', 'replica', '-e', 'DATABASE_URI=${GRANATECH_REPLICA_URI}', '--', 'uvx', '--python', '3.12', 'postgres-mcp@0.4.0', '--access-mode=restricted']))
+    console.error('Não consegui registrar o MCP replica. Confira se o comando "claude" funciona e rode o instalador de novo.');
+
+  if (process.env.GRANATECH_REPLICA_URI) return;
+  const pending = 'Réplica sem conexão: rode o instalador de novo quando tiver a URI.';
+  if (!process.stdin.isTTY) return console.log(pending);
+  const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  const uri = (await prompt.question('URI da réplica (peça ao time; Enter para pular): ')).trim();
+  prompt.close();
+  if (!uri) return console.log(pending);
+  if (!/^postgres(ql)?:\/\/[^\s:@/]+:[^\s@/]+@[^\s@/]+\/\S+$/.test(uri)) return console.error(`URI inválida, nada foi salvo. Formato: postgresql://usuario:senha@host:5432/banco?sslmode=require\n${pending}`);
+  if (windows) execFileSync('setx', ['GRANATECH_REPLICA_URI', uri], { stdio: 'ignore' });
+  else console.log('Acrescente ao seu ~/.zshrc ou ~/.bashrc: export GRANATECH_REPLICA_URI="<a URI que você colou>"');
+}
